@@ -29,9 +29,21 @@ def payload() -> dict:
         "phone": "+1-415-555-0101",
         "company": "Analytical Engines",
         "job_title": "Mathematician",
-        "city": "San Francisco",
-        "state": "CA",
-        "postal_code": "94105",
-        "country": "USA",
+        "addresses": [
+            {
+                "type": "home",
+                "address": "1 Market St",
+                "city": "San Francisco",
+                "state": "CA",
+                "postal_code": "94105",
+                "country": "USA",
+            },
+            {
+                "type": "work",
+                "address": "123 Engine Way",
+                "city": "London",
+                "country": "UK",
+            },
+        ],
         "notes": "First programmer.",
     }

@@ -1,7 +1,9 @@
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from datetime import datetime, timezone
 
-from app.models import Contact
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models import Contact, ContactAddress
 from app.schemas import ContactCreate, ContactReplace, ContactUpdate
 
 SORTABLE_FIELDS = ("id", "first_name", "last_name", "email", "company", "created_at", "updated_at")
@@ -9,6 +11,11 @@ SORTABLE_FIELDS = ("id", "first_name", "last_name", "email", "company", "created
 
 def _normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+def _touch(contact: Contact) -> None:
+    """Mark parent metadata changed when only its child collection changes."""
+    contact.updated_at = datetime.now(timezone.utc)
 
 
 def get_contact(db: Session, contact_id: int) -> Contact | None:
@@ -34,7 +41,7 @@ def list_contacts(
     order: str = "asc",
 ) -> tuple[list[Contact], int]:
     """Return (page of contacts, total matching count)."""
-    stmt = select(Contact)
+    stmt = select(Contact).options(selectinload(Contact.addresses))
 
     if search:
         pattern = f"%{search.strip().lower()}%"
@@ -60,9 +67,12 @@ def list_contacts(
 
 
 def create_contact(db: Session, payload: ContactCreate) -> Contact:
-    data = payload.model_dump()
+    data = payload.model_dump(exclude={"addresses"})
     data["email"] = _normalize_email(data["email"])
-    contact = Contact(**data)
+    contact = Contact(
+        **data,
+        addresses=[ContactAddress(**address.model_dump()) for address in payload.addresses],
+    )
     db.add(contact)
     db.commit()
     db.refresh(contact)
@@ -70,16 +80,23 @@ def create_contact(db: Session, payload: ContactCreate) -> Contact:
 
 
 def replace_contact(db: Session, contact: Contact, payload: ContactReplace) -> Contact:
-    for field, value in payload.model_dump().items():
+    for field, value in payload.model_dump(exclude={"addresses"}).items():
         setattr(contact, field, _normalize_email(value) if field == "email" else value)
+    contact.addresses = [ContactAddress(**address.model_dump()) for address in payload.addresses]
+    _touch(contact)
     db.commit()
     db.refresh(contact)
     return contact
 
 
 def update_contact(db: Session, contact: Contact, payload: ContactUpdate) -> Contact:
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    for field, value in payload.model_dump(exclude_unset=True, exclude={"addresses"}).items():
         setattr(contact, field, _normalize_email(value) if field == "email" else value)
+    if "addresses" in payload.model_fields_set:
+        contact.addresses = [
+            ContactAddress(**address.model_dump()) for address in (payload.addresses or [])
+        ]
+        _touch(contact)
     db.commit()
     db.refresh(contact)
     return contact
