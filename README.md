@@ -54,7 +54,9 @@ page (Swagger UI). `ContactCreate`, `ContactReplace` (PUT), `ContactUpdate` (PAT
 nullable, and the validation rules — the same constraints described in
 [Contact fields](#contact-fields) below. Endpoints are grouped
 by the tags declared in `app/main.py`, and each documents its error responses (`404`,
-`409`, `422`) with example payloads.
+`409`, `413`, `415`, `422`) with example payloads. The photo endpoints are declared
+honestly too: the upload takes `multipart/form-data` and the download is typed as
+image bytes rather than JSON.
 
 Neither UI requires the docs to be enabled explicitly; to turn them off in a deployment,
 pass `docs_url=None` / `redoc_url=None` to `FastAPI(...)` in `app/main.py`.
@@ -74,6 +76,20 @@ CONTACTS_DATABASE_URL="sqlite+pysqlite:///./contacts.db" .venv/bin/python -m app
 ```
 
 The same code runs unchanged against Postgres (`postgresql+psycopg://...`).
+
+### Upgrading a persistent database
+
+There is no migration tool here: startup calls `Base.metadata.create_all()`, which
+creates tables that do not exist yet and leaves existing ones alone. That is enough
+for the schema as it stands, because `contact_photos` was **added** alongside
+`contacts` rather than changing it — point an older `contacts.db` (or Postgres
+database) at this version and the photo table is created on the next boot, with the
+existing contacts untouched.
+
+It is only enough while that stays true. A change that *alters* an existing table —
+adding a column, tightening a constraint — is invisible to `create_all()`, and the
+first such change should bring a real migration tool (Alembic) with it rather than
+being applied by hand.
 
 ### Configuration
 
@@ -100,6 +116,9 @@ also read):
 | `PUT` | `/api/v1/contacts/{id}` | Full replace (omitted fields are cleared) |
 | `PATCH` | `/api/v1/contacts/{id}` | Partial update (only sent fields change) |
 | `DELETE` | `/api/v1/contacts/{id}` | Delete → `204` |
+| `PUT` | `/api/v1/contacts/{id}/photo` | Upload or replace the profile photo (`multipart/form-data`) |
+| `GET` | `/api/v1/contacts/{id}/photo` | Download the photo as raw image bytes |
+| `DELETE` | `/api/v1/contacts/{id}/photo` | Remove the photo → `204` |
 
 ### Contact fields
 
@@ -111,7 +130,40 @@ first_name, last_name, email, phone, company, job_title,
 address, city, state, postal_code, country, notes
 ```
 
-Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC).
+Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC), plus two
+photo fields:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `photo_url` | `string \| null` | Path to `GET /api/v1/contacts/{id}/photo`, or `null` with no photo. The `?v=` cache-buster changes whenever the photo is replaced |
+| `photo_updated_at` | `string \| null` | UTC timestamp the photo was last replaced, or `null`. Independent of `updated_at` — uploading a photo is not an edit to the contact |
+
+### Profile photos
+
+Photos live in their own `contact_photos` table, one row per contact, with the
+image bytes in a **deferred** column. Listing contacts never reads a single byte
+of image data — `GET /api/v1/contacts` costs one extra query for the whole page
+(`selectinload`), not one per contact.
+
+| Rule | Value |
+| --- | --- |
+| Maximum size | 5 MiB (`5242880` bytes) → `413` |
+| Accepted formats | `image/jpeg`, `image/png`, `image/webp`, `image/gif` → anything else `415` |
+| Form field | `file` — missing it is a `422` |
+
+**The declared `Content-Type` is ignored.** The stored type comes from sniffing
+the file's magic bytes (`FF D8 FF` for JPEG, `\x89PNG\r\n\x1a\n` for PNG,
+`GIF87a`/`GIF89a` for GIF, `RIFF….WEBP` for WEBP), so a GIF uploaded as
+`image/png` is stored — and served back — as `image/gif`. Bytes matching no
+supported signature, including an empty file, are rejected with `415` rather than
+being trusted and echoed to other users later. Uploads are read in chunks and
+abandoned as soon as they cross the size limit.
+
+`PUT` is an upsert: it creates the photo or replaces the existing one, and returns
+the full contact. Downloads carry an `ETag` (the sha256 of the stored bytes) and
+`Cache-Control: private, max-age=0, must-revalidate`; send the ETag back as
+`If-None-Match` to get a `304 Not Modified` with no body. Deleting a contact
+deletes its photo with it, via `ON DELETE CASCADE`.
 
 ### List query parameters
 
@@ -131,8 +183,10 @@ List responses are wrapped so clients can paginate:
 
 ### Status codes
 
-`201` created · `204` deleted · `404` unknown id · `409` duplicate email ·
-`422` validation error (bad email, blank name, invalid `sort_by`)
+`201` created · `204` deleted · `304` photo unchanged (`If-None-Match`) ·
+`404` unknown id, or contact has no photo · `409` duplicate email ·
+`413` photo over 5 MiB · `415` upload is not a supported image ·
+`422` validation error (bad email, blank name, invalid `sort_by`, missing `file`)
 
 ## Examples
 
@@ -152,6 +206,17 @@ curl -X PATCH http://127.0.0.1:8000/api/v1/contacts/1 \
 
 # Delete
 curl -X DELETE http://127.0.0.1:8000/api/v1/contacts/1
+
+# Upload a profile photo (the form field must be named `file`)
+curl -X PUT http://127.0.0.1:8000/api/v1/contacts/1/photo \
+  -F 'file=@ada.png'
+
+# Download it, revalidating against the ETag from a previous fetch
+curl -o ada.png http://127.0.0.1:8000/api/v1/contacts/1/photo
+curl -i -H 'If-None-Match: "<etag>"' http://127.0.0.1:8000/api/v1/contacts/1/photo
+
+# Remove it
+curl -X DELETE http://127.0.0.1:8000/api/v1/contacts/1/photo
 ```
 
 ## Tests
@@ -170,8 +235,9 @@ app/
   main.py             FastAPI app, lifespan startup, /health and /
   config.py           Environment-driven settings
   database.py         Engine, session factory, StaticPool in-memory wiring
-  models.py           Contact ORM model
+  models.py           Contact and ContactPhoto ORM models
   schemas.py          Pydantic request/response models
+  photos.py           Photo size limits and magic-byte sniffing
   crud.py             Database operations (search, sort, paginate)
   seed.py             Sample contacts for the in-memory default
   routers/contacts.py REST endpoints

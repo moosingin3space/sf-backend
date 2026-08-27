@@ -149,7 +149,18 @@ class ContactRead(ContactBase):
                     "full_name": "Ada Lovelace",
                     "created_at": "2026-08-19T16:22:58.189507Z",
                     "updated_at": "2026-08-19T16:22:58.189511Z",
-                }
+                    "photo_updated_at": "2026-08-19T16:31:04.512880Z",
+                    "photo_url": "/api/v1/contacts/1/photo?v=1755621064",
+                },
+                {
+                    **_MINIMAL_EXAMPLE,
+                    "id": 2,
+                    "full_name": "Grace Hopper",
+                    "created_at": "2026-08-19T16:22:58.189507Z",
+                    "updated_at": "2026-08-19T16:22:58.189511Z",
+                    "photo_updated_at": None,
+                    "photo_url": None,
+                },
             ]
         },
     )
@@ -163,18 +174,43 @@ class ContactRead(ContactBase):
         description="UTC timestamp of the last modification.",
         examples=["2026-08-19T16:22:58.189511Z"],
     )
+    photo_updated_at: datetime | None = Field(
+        default=None,
+        description=(
+            "UTC timestamp of when the profile photo was last replaced, or `null` "
+            "when the contact has no photo. Independent of `updated_at` — uploading "
+            "a photo does not count as editing the contact."
+        ),
+        examples=["2026-08-19T16:31:04.512880Z"],
+    )
 
-    @field_validator("created_at", "updated_at")
+    @field_validator("created_at", "updated_at", "photo_updated_at")
     @classmethod
-    def _as_utc(cls, value: datetime) -> datetime:
+    def _as_utc(cls, value: datetime | None) -> datetime | None:
         # SQLite discards tzinfo on write; the stored values are UTC, so label
         # them as such rather than emitting an ambiguous naive timestamp.
+        if value is None:
+            return None
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
     @computed_field(description="Convenience concatenation of first and last name.", examples=["Ada Lovelace"])
     @property
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
+
+    @computed_field(
+        description=(
+            "Path to `GET /api/v1/contacts/{id}/photo`, or `null` when the contact "
+            "has no photo. The `v` query parameter is a cache-buster derived from "
+            "`photo_updated_at`, so the URL changes whenever the photo is replaced."
+        ),
+        examples=["/api/v1/contacts/1/photo?v=1755621064"],
+    )
+    @property
+    def photo_url(self) -> str | None:
+        if self.photo_updated_at is None:
+            return None
+        return f"/api/v1/contacts/{self.id}/photo?v={int(self.photo_updated_at.timestamp())}"
 
 
 class ContactPage(BaseModel):
