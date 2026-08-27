@@ -108,7 +108,7 @@ also read):
 
 ```
 first_name, last_name, email, phone, company, job_title,
-address, city, state, postal_code, country, notes
+addresses (an ordered list of home, work, or other postal addresses), notes
 ```
 
 Responses add `id`, `full_name`, `created_at`, and `updated_at` (UTC).

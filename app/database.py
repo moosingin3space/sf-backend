@@ -48,8 +48,10 @@ def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
 def init_db() -> None:
     """Create tables. Called on startup; safe to call repeatedly."""
     from app import models  # noqa: F401  (register models on Base.metadata)
+    from app.migrations import run_migrations
 
     Base.metadata.create_all(bind=engine)
+    run_migrations(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

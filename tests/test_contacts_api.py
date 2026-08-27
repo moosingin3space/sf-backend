@@ -16,6 +16,8 @@ def test_create_contact(client, payload):
     assert body["id"] > 0
     assert body["email"] == "ada@example.com"
     assert body["full_name"] == "Ada Lovelace"
+    assert [address["type"] for address in body["addresses"]] == ["home", "work"]
+    assert all(address["id"] > 0 for address in body["addresses"])
     assert body["created_at"] and body["updated_at"]
 
 
@@ -56,6 +58,31 @@ def test_list_pagination_and_total(client, payload):
     assert body["total"] == 5
     assert len(body["items"]) == 2
     assert body["limit"] == 2 and body["offset"] == 2
+
+
+def test_list_eager_loads_addresses(client, payload):
+    from sqlalchemy import event
+
+    from app.database import engine
+
+    for index in range(3):
+        client.post(BASE, json={**payload, "email": f"user{index}@example.com"})
+
+    address_queries = 0
+
+    def count_address_queries(_conn, _cursor, statement, _parameters, _context, _many):
+        nonlocal address_queries
+        if statement.lstrip().lower().startswith("select") and "contact_addresses" in statement:
+            address_queries += 1
+
+    event.listen(engine, "before_cursor_execute", count_address_queries)
+    try:
+        response = client.get(BASE)
+    finally:
+        event.remove(engine, "before_cursor_execute", count_address_queries)
+
+    assert response.status_code == 200
+    assert address_queries == 1
 
 
 def test_list_search(client, payload):
@@ -99,6 +126,64 @@ def test_patch_updates_only_sent_fields(client, payload):
     assert body["phone"] == "+1-000-000-0000"
     assert body["first_name"] == "Ada"
     assert body["company"] == "Analytical Engines"
+    assert len(body["addresses"]) == 2
+
+
+def test_patch_replaces_addresses_only_when_sent(client, payload):
+    created = client.post(BASE, json=payload).json()
+    contact_id = created["id"]
+    response = client.patch(
+        f"{BASE}/{contact_id}",
+        json={"addresses": [{"type": "other", "address": "PO Box 42"}]},
+    )
+    assert response.status_code == 200
+    assert [(item["type"], item["address"]) for item in response.json()["addresses"]] == [
+        ("other", "PO Box 42")
+    ]
+    assert response.json()["updated_at"] > created["updated_at"]
+
+    cleared = client.patch(f"{BASE}/{contact_id}", json={"addresses": []})
+    assert cleared.status_code == 200
+    assert cleared.json()["addresses"] == []
+
+
+def test_address_collections_are_isolated_per_contact(client, payload):
+    first = client.post(BASE, json=payload).json()
+    second = client.post(
+        BASE,
+        json={
+            **payload,
+            "email": "grace@example.com",
+            "addresses": [{"type": "home", "address": "2 Second St"}],
+        },
+    ).json()
+
+    client.patch(
+        f"{BASE}/{first['id']}",
+        json={"addresses": [{"type": "work", "address": "3 Updated Ave"}]},
+    )
+
+    unchanged = client.get(f"{BASE}/{second['id']}").json()
+    assert [(item["type"], item["address"]) for item in unchanged["addresses"]] == [
+        ("home", "2 Second St")
+    ]
+
+
+def test_address_validation(client, payload):
+    too_many = [{"type": "home", "address": str(index)} for index in range(21)]
+    assert client.post(BASE, json={**payload, "addresses": too_many}).status_code == 422
+    assert client.post(
+        BASE,
+        json={**payload, "addresses": [{"type": "vacation", "address": "Somewhere"}]},
+    ).status_code == 422
+    assert client.post(
+        BASE,
+        json={**payload, "addresses": [{"type": "home", "address": ""}]},
+    ).status_code == 422
+    assert client.post(
+        BASE,
+        json={**payload, "addresses": [{"type": "home", "address": "   "}]},
+    ).status_code == 422
 
 
 def test_patch_duplicate_email_conflicts(client, payload):
@@ -124,6 +209,7 @@ def test_put_replaces_contact(client, payload):
     body = response.json()
     assert body["full_name"] == "Grace Hopper"
     assert body["company"] is None  # omitted fields are cleared by PUT
+    assert body["addresses"] == []
 
 
 def test_put_missing_contact_returns_404(client):
@@ -139,6 +225,18 @@ def test_delete_contact(client, payload):
     assert client.delete(f"{BASE}/{contact_id}").status_code == 204
     assert client.get(f"{BASE}/{contact_id}").status_code == 404
     assert client.delete(f"{BASE}/{contact_id}").status_code == 404
+
+
+def test_delete_contact_cascades_to_addresses(client, payload):
+    from sqlalchemy import func, select
+
+    from app.database import SessionLocal
+    from app.models import ContactAddress
+
+    contact_id = client.post(BASE, json=payload).json()["id"]
+    assert client.delete(f"{BASE}/{contact_id}").status_code == 204
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(ContactAddress)) == 0
 
 
 def test_root_lists_entrypoints(client):
