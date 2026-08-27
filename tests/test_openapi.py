@@ -4,6 +4,7 @@ import pytest
 
 CONTACTS_PATH = "/api/v1/contacts"
 ITEM_PATH = f"{CONTACTS_PATH}/{{contact_id}}"
+PHOTO_PATH = f"{ITEM_PATH}/photo"
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 
 
@@ -68,6 +69,9 @@ def test_operation_ids_are_stable_and_unique(spec):
         "replaceContact",
         "updateContact",
         "deleteContact",
+        "setContactPhoto",
+        "getContactPhoto",
+        "deleteContactPhoto",
         "healthCheck",
         "getRoot",
     }
@@ -76,6 +80,7 @@ def test_operation_ids_are_stable_and_unique(spec):
 def test_all_endpoints_are_present(spec):
     assert set(spec["paths"][CONTACTS_PATH]) == {"get", "post"}
     assert set(spec["paths"][ITEM_PATH]) == {"get", "put", "patch", "delete"}
+    assert set(spec["paths"][PHOTO_PATH]) == {"get", "put", "delete"}
     assert "/health" in spec["paths"]
 
 
@@ -91,6 +96,14 @@ def test_all_endpoints_are_present(spec):
         (ITEM_PATH, "delete", "404"),
         (ITEM_PATH, "delete", "204"),
         (CONTACTS_PATH, "post", "201"),
+        (PHOTO_PATH, "put", "404"),
+        (PHOTO_PATH, "put", "413"),
+        (PHOTO_PATH, "put", "415"),
+        (PHOTO_PATH, "get", "200"),
+        (PHOTO_PATH, "get", "304"),
+        (PHOTO_PATH, "get", "404"),
+        (PHOTO_PATH, "delete", "204"),
+        (PHOTO_PATH, "delete", "404"),
     ],
 )
 def test_error_and_success_responses_are_declared(spec, path, method, status_code):
@@ -148,3 +161,35 @@ def test_request_bodies_carry_examples(spec):
 def test_put_and_patch_semantics_are_explained(spec):
     assert "cleared" in spec["paths"][ITEM_PATH]["put"]["description"]
     assert "omit" in spec["paths"][ITEM_PATH]["patch"]["description"]
+
+
+def test_photo_upload_is_declared_as_multipart(spec):
+    content = spec["paths"][PHOTO_PATH]["put"]["requestBody"]["content"]
+    assert "multipart/form-data" in content
+    schema = content["multipart/form-data"]["schema"]
+    ref = schema.get("$ref", "")
+    if ref:
+        schema = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+    assert "file" in schema["properties"]
+    assert schema["required"] == ["file"]
+
+
+def test_photo_download_declares_image_bytes_not_json(spec):
+    ok = spec["paths"][PHOTO_PATH]["get"]["responses"]["200"]
+    assert set(ok["content"]) == {"image/*"}
+    assert "application/json" not in ok["content"]
+
+
+def test_photo_fields_are_documented_on_contact_read(spec):
+    properties = spec["components"]["schemas"]["ContactRead"]["properties"]
+    assert properties["photo_url"]["description"]
+    assert properties["photo_updated_at"]["description"]
+    # Both are nullable: a contact without a photo serializes them as null.
+    for name in ("photo_url", "photo_updated_at"):
+        assert {"type": "null"} in properties[name]["anyOf"], f"{name} should be nullable"
+
+
+def test_photo_upload_documents_the_sniffing_rule(spec):
+    description = spec["paths"][PHOTO_PATH]["put"]["description"]
+    assert "magic bytes" in description
+    assert "415" in description

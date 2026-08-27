@@ -28,7 +28,9 @@ URL to persist it.
 
 ### Conventions
 
-* All request and response bodies are JSON.
+* All request and response bodies are JSON, with two exceptions: uploading a
+  contact photo is `multipart/form-data`, and downloading one returns raw image
+  bytes.
 * Timestamps are ISO 8601 in UTC.
 * Errors return `{"detail": "..."}`; request-validation failures (`422`) return
   FastAPI's standard `HTTPValidationError` shape.
